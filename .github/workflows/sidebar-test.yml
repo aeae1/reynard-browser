@@ -1,0 +1,70 @@
+name: iPad sidebar test
+on:
+  push:
+    branches: [test/ipad-sidebar]
+    paths:
+      - tools/sidebar-test/**
+      - browser/Reynard/Client/Interface/Sidebar/SidebarViewController.swift
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sidebar-device-test
+  cancel-in-progress: true
+
+jobs:
+  package:
+    if: github.repository == 'aeae1/reynard-browser'
+    runs-on: xcode-27
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: '27.2'
+      - name: Check sidebar behavior
+        run: python3 tools/sidebar-test/check.py
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+      - name: Restore app dependencies
+        id: deps
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            browser/Reynard/ThirdParty/idevice/libidevice_ffi.a
+            browser/Reynard/ThirdParty/ZIPFoundation/libZIPFoundation.a
+            browser/Reynard/ThirdParty/ZIPFoundation/ZIPFoundation.swiftmodule
+          key: sidebar-27.2-${{ hashFiles('tools/development/build-deps.sh') }}
+      - name: Compile app dependencies
+        if: steps.deps.outputs.cache-hit != 'true'
+        run: ./tools/development/build-deps.sh
+      - name: Save app dependencies
+        if: steps.deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            browser/Reynard/ThirdParty/idevice/libidevice_ffi.a
+            browser/Reynard/ThirdParty/ZIPFoundation/libZIPFoundation.a
+            browser/Reynard/ThirdParty/ZIPFoundation/ZIPFoundation.swiftmodule
+          key: sidebar-27.2-${{ hashFiles('tools/development/build-deps.sh') }}
+      - name: Prepare the matching 0.26.1 engine
+        run: bash tools/sidebar-test/engine.sh
+      - name: Package and verify the separate test app
+        run: bash tools/sidebar-test/package.sh
+      - name: Upload test build
+        uses: actions/upload-artifact@v4
+        with:
+          name: Reynard-Sidebar-Test
+          path: |
+            dist/Reynard-Sidebar-Test.tipa
+            dist/Reynard-Sidebar-Test.sha256
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
