@@ -12,97 +12,123 @@ def method(signature):
 code = """
 import Foundation
 
-final class UIWindowScene {
-    enum State { case foregroundActive, background }
-    var activationState = State.foregroundActive
+final class UIWindowScene {}
+enum UIScene {
+    static let willDeactivateNotification = Notification.Name("deactivate")
+    static let didEnterBackgroundNotification = Notification.Name("background")
+    static let willEnterForegroundNotification = Notification.Name("foreground")
+    static let didActivateNotification = Notification.Name("activate")
 }
 final class Window { var windowScene: UIWindowScene? = UIWindowScene() }
-final class View { var window: Window? = Window() }
-final class Menu { func refreshSidebarButton() {} }
-final class Queue {
-    static let main = Queue()
-    var calls = [() -> Void]()
-    func async(_ work: @escaping () -> Void) { calls.append(work) }
-    func flush() { while !calls.isEmpty { calls.removeFirst()() } }
+final class View {
+    var window: Window? = Window()
+    var pendingLayout: (() -> Void)?
+    func layoutIfNeeded() { let callback = pendingLayout; pendingLayout = nil; callback?() }
+    func endEditing(_ force: Bool) {}
 }
-final class Sidebar {
-    enum Mode { case secondaryOnly, oneBesideSecondary, oneOverSecondary, allVisible, primaryHidden }
-    enum Column { case primary }
-    var isCollapsed = false
-    var displayMode = Mode.secondaryOnly
-    var preferredDisplayMode = Mode.secondaryOnly
-    var viewIfLoaded: View? = View()
-    let menuController = Menu()
-    var sidebarVisible = false
-    var visibilityBeforeDeactivation: Bool?
-    var commands: [Bool] = []
-    var scene: UIWindowScene { viewIfLoaded!.window!.windowScene! }
-    var event: Notification { Notification(name: Notification.Name("scene"), object: scene) }
-    func hide(_ column: Column) { commands.append(false); displayMode = .secondaryOnly }
-    func show(_ column: Column) { commands.append(true); displayMode = .oneBesideSecondary }
-    func updateBrowserLayoutIfNeeded() {}
-    func updateSplitBehavior() {}
-"""
-for sig in ("func setVisible(", "func toggleVisibility()", "var isPrimaryDisplayed:",
-            "func refreshVisibility()", "func sceneDidActivate(", "func sceneWillDeactivate("):
-    code += method(sig).replace("DispatchQueue.main", "Queue.main") + "\n"
-code += """
-}
-
-for open in [false, true] {
-    for mode in [Sidebar.Mode.secondaryOnly, .oneOverSecondary, .oneBesideSecondary] {
-        let s = Sidebar()
-        s.setVisible(open)
-        s.commands.removeAll()
-        s.sceneWillDeactivate(s.event)
-        s.displayMode = mode
-        s.refreshVisibility()
-        s.sceneDidActivate(s.event)
-        Queue.main.flush()
-        precondition(s.sidebarVisible == open)
-        precondition(s.commands == (open == (mode != .secondaryOnly) ? [] : [open]))
-        s.toggleVisibility()
-        precondition(s.sidebarVisible != open)
+enum UIView {
+    static var animate = true
+    static func performWithoutAnimation(_ work: () -> Void) {
+        let prior = animate
+        animate = false
+        defer { animate = prior }
+        work()
     }
 }
-
+final class Menu {
+    var view = View()
+    func refreshSidebarButton() {}
+}
+class UISplitViewController {
+    enum DisplayMode { case secondaryOnly, oneBesideSecondary, oneOverSecondary, allVisible, primaryHidden }
+    enum Column { case primary }
+    enum SplitBehavior { case overlay, tile }
+    var preferredSplitBehavior = SplitBehavior.tile
+    var displayMode = DisplayMode.secondaryOnly
+    var preferredDisplayMode = DisplayMode.secondaryOnly
+}
+final class Sidebar: UISplitViewController {
+    var usesOverlaySplitBehavior = false
+    var isCollapsed = false
+    var viewIfLoaded: View? = View()
+    let menuController = Menu(), menuNavigationController = Menu()
+    var sidebarVisible = false
+    var visibilityBeforeDeactivation: Bool?
+    var animations = [Bool]()
+    var scene: UIWindowScene { viewIfLoaded!.window!.windowScene! }
+    func event(_ name: Notification.Name, from: UIWindowScene? = nil) {
+        sceneStateDidChange(Notification(name: name, object: from ?? scene))
+    }
+    func hide(_ column: Column) { animations.append(UIView.animate); displayMode = .secondaryOnly }
+    func show(_ column: Column) { animations.append(UIView.animate); displayMode = .oneBesideSecondary }
+    func updateBrowserLayoutIfNeeded() {}
+"""
+for sig in ("func setVisible(", "func toggleVisibility()", "var isPrimaryDisplayed:",
+            "func refreshVisibility()", "func sceneStateDidChange(", "func restoreSidebarIfNeeded(",
+            "func splitViewController(\n", "func splitViewController(_ svc:", "func updateSplitBehavior("):
+    code += method(sig) + "\n"
+code += """
+}
+let stages = [UIScene.didEnterBackgroundNotification, UIScene.willEnterForegroundNotification, UIScene.didActivateNotification]
+var cases = 0
+for open in [false, true] {
+    for mask in 0..<8 {
+        for mode in [Sidebar.DisplayMode.oneOverSecondary, .oneBesideSecondary] {
+            let s = Sidebar()
+            s.setVisible(open)
+            s.animations.removeAll()
+            s.event(UIScene.willDeactivateNotification)
+            for (i, name) in stages.enumerated() {
+                if mask & (1 << i) != 0 {
+                    s.displayMode = open ? .secondaryOnly : mode
+                    s.splitViewController(s, willChangeTo: s.displayMode)
+                    s.refreshVisibility()
+                }
+                precondition(s.sidebarVisible == open)
+                s.event(name)
+                if !open || i == 2 {
+                    precondition(s.isPrimaryDisplayed == open)
+                }
+                precondition(s.animations.allSatisfy { !$0 })
+            }
+            precondition(s.visibilityBeforeDeactivation == nil)
+            precondition(s.animations.count == (open ? (mask == 0 ? 0 : 1) : mask.nonzeroBitCount))
+            s.toggleVisibility()
+            precondition(s.sidebarVisible != open && s.animations.last == true)
+            cases += 1
+        }
+    }
+}
 let a = Sidebar(), b = Sidebar()
 b.setVisible(true)
-a.sceneWillDeactivate(b.event)
+a.event(UIScene.willDeactivateNotification, from: b.scene)
 precondition(a.visibilityBeforeDeactivation == nil)
-a.sceneWillDeactivate(a.event)
-a.displayMode = .oneBesideSecondary
-a.sceneDidActivate(b.event)
-Queue.main.flush()
-precondition(a.commands.isEmpty)
-a.sceneDidActivate(a.event)
+a.event(UIScene.willDeactivateNotification)
+a.preferredDisplayMode = .oneBesideSecondary
+a.usesOverlaySplitBehavior = true
+a.updateSplitBehavior()
+precondition(a.preferredSplitBehavior == .tile)
+precondition(a.splitViewController(a, displayModeForExpandingToProposedDisplayMode: .oneBesideSecondary) == .secondaryOnly)
+a.viewIfLoaded?.pendingLayout = { a.displayMode = .oneBesideSecondary }
+a.event(UIScene.willEnterForegroundNotification, from: b.scene)
+precondition(a.animations.isEmpty && a.visibilityBeforeDeactivation == false)
+a.event(UIScene.willEnterForegroundNotification)
+precondition(a.animations == [false] && a.preferredDisplayMode == .secondaryOnly)
 a.setVisible(true)
-Queue.main.flush()
-precondition(a.commands == [true])
-a.sceneWillDeactivate(a.event)
-a.displayMode = .secondaryOnly
-a.sceneDidActivate(a.event)
-a.scene.activationState = .background
-Queue.main.flush()
-precondition(a.commands == [true])
-a.scene.activationState = .foregroundActive
-a.sceneDidActivate(a.event)
-Queue.main.flush()
-precondition(a.commands == [true, true])
-a.sceneWillDeactivate(a.event)
+precondition(a.preferredSplitBehavior == .overlay)
+a.event(UIScene.didActivateNotification)
+precondition(a.sidebarVisible && a.animations == [false, true])
+a.event(UIScene.willDeactivateNotification)
 a.displayMode = .secondaryOnly
 a.isCollapsed = true
-a.sceneDidActivate(a.event)
-Queue.main.flush()
-precondition(a.commands == [true, true])
+a.event(UIScene.didActivateNotification)
+precondition(a.animations == [false, true] && a.visibilityBeforeDeactivation == nil)
 let c = Sidebar()
-c.sceneWillDeactivate(c.event)
-c.displayMode = .oneBesideSecondary
-c.sceneDidActivate(c.event)
+c.event(UIScene.willDeactivateNotification)
 c.viewIfLoaded = nil
-Queue.main.flush()
-precondition(c.commands.isEmpty)
-print("Sidebar transition checks passed")
+c.event(UIScene.didActivateNotification, from: b.scene)
+precondition(c.animations.isEmpty)
+print("Passed", cases, "snapshot/foreground/activation sequences and expansion, layout, toggle, collapsed, and scene checks")
 """
 with tempfile.TemporaryDirectory() as tmp:
     test = Path(tmp) / "check.swift"

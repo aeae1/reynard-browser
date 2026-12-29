@@ -1,10 +1,6 @@
 name: iPad sidebar test
 on:
-  push:
-    branches: [test/ipad-sidebar]
-    paths:
-      - tools/sidebar-test/**
-      - browser/Reynard/Client/Interface/Sidebar/SidebarViewController.swift
+  workflow_dispatch:
 
 permissions:
   contents: read

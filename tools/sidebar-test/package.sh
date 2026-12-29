@@ -1,7 +1,16 @@
 #!/usr/bin/env bash
 # All packaging edits are temporary and confined to this Actions checkout.
 set -euo pipefail
-brew install ldid
+if [[ "$(uname -m)" == x86_64 ]]; then
+    # Use the checksummed upstream macOS binary on Intel where Homebrew builds from source.
+    mkdir -p "$RUNNER_TEMP/packaging"
+    curl -fLsS --retry 3 -o "$RUNNER_TEMP/packaging/ldid" "https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_x86_64"
+    (cd "$RUNNER_TEMP/packaging" && echo 'd15baf446b7908b202210f3d852e8ba794c6fba4d7f83fe55f9db89b2a2ff9f6  ldid' | shasum -a 256 -c -)
+    chmod +x "$RUNNER_TEMP/packaging/ldid"
+    export PATH="$RUNNER_TEMP/packaging:$PATH"
+else
+    brew install ldid
+fi
 python3 - <<'PY'
 from pathlib import Path
 import plistlib

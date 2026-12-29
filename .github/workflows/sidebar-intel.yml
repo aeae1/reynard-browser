@@ -1,9 +1,11 @@
-name: iPad sidebar test on Intel Mac
+name: iPad sidebar device test
 on:
   push:
     branches: [test/ipad-sidebar]
     paths:
       - .github/workflows/sidebar-intel.yml
+      - tools/sidebar-test/**
+      - browser/Reynard/Client/Interface/Sidebar/SidebarViewController.swift
 
 permissions:
   contents: read
@@ -60,7 +62,7 @@ jobs:
       - name: Upload test build
         uses: actions/upload-artifact@v4
         with:
-          name: Reynard-Sidebar-Test
+          name: Reynard-Sidebar-Test-2
           path: |
             dist/Reynard-Sidebar-Test.tipa
             dist/Reynard-Sidebar-Test.sha256
