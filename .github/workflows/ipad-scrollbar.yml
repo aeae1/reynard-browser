@@ -1,0 +1,117 @@
+name: iPad sidebar and horizontal scrollbar test
+on:
+  push:
+    branches: [test/ipad-scrollbar]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ipad-scrollbar-device-test
+  cancel-in-progress: true
+
+jobs:
+  gecko-standard-1:
+    name: Build Gecko (1/3)
+    if: github.repository == 'aeae1/reynard-browser'
+    uses: ./.github/workflows/build-gecko.yml
+    with:
+      checkout_ref: ${{ github.sha }}
+      variant: standard
+
+  gecko-standard-2:
+    name: Build Gecko (2/3)
+    needs: gecko-standard-1
+    if: ${{ needs.gecko-standard-1.outputs.checkpoint != '' }}
+    uses: ./.github/workflows/build-gecko.yml
+    with:
+      checkout_ref: ${{ github.sha }}
+      variant: standard
+      checkpoint: ${{ needs.gecko-standard-1.outputs.checkpoint }}
+
+  gecko-standard-3:
+    name: Build Gecko (3/3)
+    needs: gecko-standard-2
+    if: ${{ needs.gecko-standard-2.outputs.checkpoint != '' }}
+    uses: ./.github/workflows/build-gecko.yml
+    with:
+      checkout_ref: ${{ github.sha }}
+      variant: standard
+      checkpoint: ${{ needs.gecko-standard-2.outputs.checkpoint }}
+      final: true
+
+  package:
+    name: Build Sidebar Test 3 with custom Gecko
+    needs: [gecko-standard-1, gecko-standard-2, gecko-standard-3]
+    if: ${{ github.repository == 'aeae1/reynard-browser' && !cancelled() && !failure() && needs.gecko-standard-1.result == 'success' }}
+    runs-on: macos-26-intel
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: '26.6'
+      - name: Check sidebar behavior
+        run: python3 tools/sidebar-test/check.py
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+      - name: Restore app dependencies
+        id: deps
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            browser/Reynard/ThirdParty/idevice/libidevice_ffi.a
+            browser/Reynard/ThirdParty/ZIPFoundation/libZIPFoundation.a
+            browser/Reynard/ThirdParty/ZIPFoundation/ZIPFoundation.swiftmodule
+          key: sidebar-26.6-intel-${{ hashFiles('tools/development/build-deps.sh') }}
+      - name: Compile app dependencies
+        if: steps.deps.outputs.cache-hit != 'true'
+        run: ./tools/development/build-deps.sh
+      - name: Save app dependencies
+        if: steps.deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            browser/Reynard/ThirdParty/idevice/libidevice_ffi.a
+            browser/Reynard/ThirdParty/ZIPFoundation/libZIPFoundation.a
+            browser/Reynard/ThirdParty/ZIPFoundation/ZIPFoundation.swiftmodule
+          key: sidebar-26.6-intel-${{ hashFiles('tools/development/build-deps.sh') }}
+      - name: Restore this run's Gecko build
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/gecko-dist.tar
+          key: gecko-dist-${{ github.run_id }}-standard
+          fail-on-cache-miss: true
+      - name: Verify engine and sidebar inputs
+        run: |
+          tar -xpf "$RUNNER_TEMP/gecko-dist.tar"
+          echo '9d9a34c9aeb08613fde6abe0ddc430a9e9a4b48e0443a4423076385d74012af9  browser/Reynard/Client/Interface/Sidebar/SidebarViewController.swift' | shasum -a 256 -c -
+          shasum -a 256 engine/firefox/obj-aarch64-apple-ios/dist/bin/XUL
+      - name: Package and verify the separate test app
+        run: bash tools/sidebar-test/package.sh
+      - name: Verify the new engine is in the package
+        run: |
+          set -eo pipefail
+          xul=Payload/Reynard.app/Frameworks/XUL
+          unzip -p dist/Reynard-Sidebar-Test.tipa "$xul" > "$RUNNER_TEMP/packaged-XUL"
+          file "$RUNNER_TEMP/packaged-XUL"
+          xcrun lipo -archs "$RUNNER_TEMP/packaged-XUL" | grep -w arm64
+          hash=$(shasum -a 256 "$RUNNER_TEMP/packaged-XUL" | cut -d ' ' -f 1)
+          echo "$hash  packaged-XUL"
+          test "$hash" != 0a95a0ac943bc2496c2c6d80f80794993185c9a0673f70e3e21e0c272acc3806
+      - name: Upload test build
+        uses: actions/upload-artifact@v4
+        with:
+          name: Reynard-Sidebar-Test-3
+          path: |
+            dist/Reynard-Sidebar-Test.tipa
+            dist/Reynard-Sidebar-Test.sha256
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0

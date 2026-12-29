@@ -59,9 +59,19 @@ jobs:
 
       - name: Free up disk space
         run: |
-          find /Applications -maxdepth 1 -type d -name 'Xcode*.app' ! -path "$MD_APPLE_SDK_ROOT" -exec sudo rm -rf {} +
-          xcrun simctl runtime delete all
-          rm -rf "$ANDROID_HOME"
+          # Only discard unused SDKs on the hosted job VM.
+          selected="$(xcode-select -p)"
+          [[ "$selected" == /Applications/Xcode*.app/Contents/Developer ]]
+          test -x "$selected/usr/bin/xcodebuild"
+          df -h .
+          for sdk in /Applications/Xcode*.app; do
+            if [[ -d "$sdk" && ! -L "$sdk" && ! "$sdk/Contents/Developer" -ef "$selected" ]]; then
+              sudo rm -rf "$sdk"
+            fi
+          done
+          xcrun simctl runtime delete all || true
+          if [[ "${ANDROID_HOME:-}" == "$HOME/Library/Android/sdk" ]]; then rm -rf "$ANDROID_HOME"; fi
+          df -h .
 
       - name: Install build tools
         run: |
@@ -91,10 +101,19 @@ jobs:
           version: v0.21.0
 
       - name: Check out Gecko release
-        run: ./tools/development/update-gecko.sh
+        run: |
+          ./tools/development/update-gecko.sh
+          test "$(git -C engine/firefox rev-parse HEAD)" = 240969af5975604545e2a230c17bcb3868808f45
 
       - name: Apply Gecko patches
-        run: ./tools/development/apply-patches.sh
+        run: |
+          ./tools/development/apply-patches.sh
+          cd engine/firefox
+          shasum -a 256 -c - <<'EOF'
+          a0ed2ea07fdd9c128c5bafa0a49901fc9bc46075f307b51dc117b89e255a8c6d  gfx/layers/apz/src/APZCTreeManager.cpp
+          8428d28571f66f37fd4b33bf9eec960b17aa843273818acb9a0c15202922e0cd  layout/generic/ScrollContainerFrame.cpp
+          EOF
+          df -h .
 
       - name: Record Gecko build environment
         run: |
@@ -132,11 +151,13 @@ jobs:
         if: ${{ steps.compile.outputs.timed_out == 'true' }}
         id: checkpoint
         run: |
+          df -h .
           mkdir "$RUNNER_TEMP/gecko-checkpoint"
           cp "$RUNNER_TEMP/gecko-environment" "$RUNNER_TEMP/gecko-checkpoint/environment"
           COPYFILE_DISABLE=1 tar --format pax --exclude engine/firefox/.git -cf - engine/firefox \
             | zstd -3 -T0 -o "$RUNNER_TEMP/gecko-checkpoint/firefox.tar.zst"
           rm -rf engine/firefox/obj-aarch64-apple-ios
+          df -h .
           echo "key=gecko-checkpoint-$GITHUB_RUN_ID-$GECKO_VARIANT-$JOB_STARTED" >> "$GITHUB_OUTPUT"
 
       - name: Save Gecko checkpoint
@@ -149,6 +170,7 @@ jobs:
       - name: Archive Gecko dist
         if: ${{ steps.compile.outputs.timed_out != 'true' }}
         run: |
+          shasum -a 256 engine/firefox/obj-aarch64-apple-ios/dist/bin/XUL
           tar -chf "$RUNNER_TEMP/gecko-dist.tar" \
             engine/firefox/obj-aarch64-apple-ios/dist/bin \
             engine/firefox/obj-aarch64-apple-ios/dist/include \
