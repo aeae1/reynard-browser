@@ -1,0 +1,39 @@
+name: Sidebar and engine preflight
+on:
+  push:
+    branches: [test/ipad-sidebar]
+    paths: ['.github/workflows/sidebar-preflight.yml']
+permissions:
+  contents: read
+jobs:
+  check:
+    if: github.repository == 'aeae1/reynard-browser'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Exercise Swift window state transitions
+        run: |
+          swift --version
+          sed -i 's/"xcrun", "swift"/"swift"/' tools/sidebar-test/check.py
+          python3 tools/sidebar-test/check.py
+      - name: Check the release, required libraries, headers and generated errors
+        if: ${{ !cancelled() }}
+        run: |
+          sed -i "s/sed -i ''/sed -i/" tools/sidebar-test/engine.sh
+          bash tools/sidebar-test/engine.sh
+          dist=engine/firefox/obj-aarch64-apple-ios/dist
+          for lib in mozglue nss3 freebl3 softokn3 lgpllibs mozavcodec mozavutil gkcodecs mozinference; do
+            test -s "$dist/bin/lib$lib.dylib"
+          done
+          test -s "$dist/bin/XUL"
+          test -s "$dist/include/GeckoView/GeckoViewRuntimeSupport.h"
+          test -s "$dist/include/GeckoView/IOSBootstrap.h"
+          test -s "$dist/include/GeckoView/GeckoViewSwiftSupport.h"
+          test -s "$dist/include/ErrorList.h"
+          grep -oE 'NS_ERROR_[A-Z0-9_]+' browser/GeckoView/Support/WebRequestErrorBridge.mm | sort -u | while read -r name; do
+            grep -qw "$name" "$dist/include/"*.h || { echo "Missing error $name"; exit 1; }
+          done
+          echo "Engine preflight passed"
