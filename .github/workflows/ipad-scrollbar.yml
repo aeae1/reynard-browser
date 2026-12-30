@@ -218,7 +218,6 @@ jobs:
           mv Reynard-TrollStore.tipa Reynard-0.26.1-ipad.1-TrollStore.tipa
           python3 - <<'PY'
           import hashlib, plistlib, subprocess, zipfile
-          from pathlib import Path
           app = 'Payload/Reynard.app/'
           bundle = 'com.minh-ton.Reynard'
           with zipfile.ZipFile('Reynard-0.26.1-ipad.1-TrollStore.tipa') as z:
@@ -239,6 +238,7 @@ jobs:
                       assert info['CFBundleShortVersionString'] == '0.26.1'
                       assert {'http','https','reynard'} <= set(info['CFBundleURLTypes'][0]['CFBundleURLSchemes'])
               assert z.getinfo(app+'ts_ptrace_jit').file_size > 0
+              assert not any('ReynardSidebarTest' in name for name in z.namelist())
               xul = app+'Frameworks/XUL'
               digest = hashlib.sha256(z.read(xul)).hexdigest()
               print('Packaged Gecko SHA256:',digest)
@@ -281,7 +281,7 @@ jobs:
 
           The fixes were tested together in a separate app on an 11-inch iPad Pro (3rd generation) running iPadOS 15.2. The main replacement package passed automated checks. It still needs on-device verification.
 
-          Back up browsing data and save important tabs before installing. Install the .tipa over your existing TrollStore copy of Reynard. Do not uninstall it first. Stop if TrollStore reports a conflict with an unmanaged app. Data from Sidebar Test remains separate. A later official update can replace these patches.
+          Use Settings → Data Management → Export and save important tabs separately before installing. Install the .tipa over your existing TrollStore copy of Reynard. Do not uninstall it first. Stop if TrollStore reports a conflict with an unmanaged app. Data from Sidebar Test remains separate. A later official update can replace these patches.
 
           The source at this tag contains both fixes. The Gecko binary matches the [tested build](https://github.com/aeae1/reynard-browser/actions/runs/52467234430). See the included licenses for upstream and third-party code.
           NOTES
