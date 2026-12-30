@@ -1,4 +1,4 @@
-name: iPad sidebar and horizontal scrollbar test
+name: iPad fixes for Reynard
 on:
   push:
     branches: [test/ipad-scrollbar]
@@ -13,7 +13,7 @@ concurrency:
 jobs:
   gecko-standard-1:
     name: Build Gecko (1/3)
-    if: github.repository == 'aeae1/reynard-browser'
+    if: github.repository == 'aeae1/reynard-browser' && !startsWith(github.event.head_commit.message, 'Package iPad fork 0.26.1')
     uses: ./.github/workflows/build-gecko.yml
     with:
       checkout_ref: ${{ github.sha }}
@@ -115,3 +115,174 @@ jobs:
           if-no-files-found: error
           retention-days: 14
           compression-level: 0
+
+  main-app:
+    name: Build and verify the main TrollStore app
+    if: github.repository == 'aeae1/reynard-browser' && startsWith(github.event.head_commit.message, 'Package iPad fork 0.26.1')
+    runs-on: macos-26-intel
+    timeout-minutes: 70
+    permissions:
+      contents: read
+      actions: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 8
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: '26.6'
+      - name: Check sidebar behavior
+        run: python3 tools/sidebar-test/check.py
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+      - name: Restore app dependencies
+        id: deps
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            browser/Reynard/ThirdParty/idevice/libidevice_ffi.a
+            browser/Reynard/ThirdParty/ZIPFoundation/libZIPFoundation.a
+            browser/Reynard/ThirdParty/ZIPFoundation/ZIPFoundation.swiftmodule
+          key: sidebar-26.6-intel-${{ hashFiles('tools/development/build-deps.sh') }}
+      - name: Compile app dependencies
+        if: steps.deps.outputs.cache-hit != 'true'
+        run: ./tools/development/build-deps.sh
+      - name: Save app dependencies
+        if: steps.deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            browser/Reynard/ThirdParty/idevice/libidevice_ffi.a
+            browser/Reynard/ThirdParty/ZIPFoundation/libZIPFoundation.a
+            browser/Reynard/ThirdParty/ZIPFoundation/ZIPFoundation.swiftmodule
+          key: sidebar-26.6-intel-${{ hashFiles('tools/development/build-deps.sh') }}
+      - name: Verify the tested sources
+        run: |
+          git diff --exit-code d936978d4e137a1f8474e88c82023cc0bfd972d2 HEAD -- browser engine patches tools
+          echo '9d9a34c9aeb08613fde6abe0ddc430a9e9a4b48e0443a4423076385d74012af9  browser/Reynard/Client/Interface/Sidebar/SidebarViewController.swift' | shasum -a 256 -c -
+      - name: Restore the engine tested on iPad
+        id: engine
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/gecko-dist.tar
+          key: gecko-dist-52467234430-standard
+      - name: Verify cached Gecko
+        if: steps.engine.outputs.cache-hit == 'true'
+        run: |
+          tar -xpf "$RUNNER_TEMP/gecko-dist.tar"
+          echo '0541f8262e804644cca3167486457dbbcbc2b214e30787afe6bbd4e04577589b  engine/firefox/obj-aarch64-apple-ios/dist/bin/XUL' | shasum -a 256 -c -
+      - name: Retrieve tested binaries if the cache expired
+        if: steps.engine.outputs.cache-hit != 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: Reynard-Sidebar-Test-3
+          path: ${{ runner.temp }}/tested
+          github-token: ${{ github.token }}
+          run-id: 52467234430
+      - name: Reconstruct Gecko distribution from the verified test build
+        if: steps.engine.outputs.cache-hit != 'true'
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import os, subprocess, shlex
+          p = Path(os.environ["RUNNER_TEMP"]) / "tested/Reynard-Sidebar-Test.tipa"
+          s = Path("tools/sidebar-test/engine.sh").read_text()
+          s = s.replace(next(l for l in s.splitlines() if l.startswith('curl ') and 'engine.tipa' in l), 'cp ' + shlex.quote(str(p)) + ' "$tmp/engine.tipa"')
+          s = s.replace("e0cc40bb53c9a7a5ccafa077f2df5a0f7fc8a0717134eab2ad507bcd7845f5ac", "b3e2b8ca8ac0894d66c03675a76e7640bec1af97452810fa3c735d3b7f13d34e")
+          subprocess.run(["bash","-c",s],check=True)
+          PY
+      - name: Build with original identifiers and upstream TrollStore packaging
+        run: |
+          set -euo pipefail
+          if [[ "$(uname -m)" == x86_64 ]]; then
+              # Use the checksummed upstream macOS binary on Intel where Homebrew builds from source.
+              mkdir -p "$RUNNER_TEMP/packaging"
+              curl -fLsS --retry 3 -o "$RUNNER_TEMP/packaging/ldid" "https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_x86_64"
+              (cd "$RUNNER_TEMP/packaging" && echo 'd15baf446b7908b202210f3d852e8ba794c6fba4d7f83fe55f9db89b2a2ff9f6  ldid' | shasum -a 256 -c -)
+              chmod +x "$RUNNER_TEMP/packaging/ldid"
+              export PATH="$RUNNER_TEMP/packaging:$PATH"
+          else
+              brew install ldid
+          fi
+          echo "$RUNNER_TEMP/packaging" >> "$GITHUB_PATH"
+          ./tools/release/build-app.sh --no-signing
+          ./tools/release/create-ipa.sh --trollstore > "$RUNNER_TEMP/package.log"
+      - name: Check app identity, extensions, URL schemes, entitlements and engine
+        run: |
+          cd dist
+          mv Reynard-TrollStore.tipa Reynard-0.26.1-ipad.1-TrollStore.tipa
+          python3 - <<'PY'
+          import hashlib, plistlib, subprocess, zipfile
+          from pathlib import Path
+          app = 'Payload/Reynard.app/'
+          bundle = 'com.minh-ton.Reynard'
+          with zipfile.ZipFile('Reynard-0.26.1-ipad.1-TrollStore.tipa') as z:
+              assert z.testzip() is None
+              for folder, suffix in [('', ''), ('PlugIns/Reynard Helper.appex/', '.Helper'), ('PlugIns/OpenIn.appex/', '.OpenIn')]:
+                  info = plistlib.loads(z.read(app + folder + 'Info.plist'))
+                  assert info['CFBundleIdentifier'] == bundle + suffix
+                  assert tuple(map(int, info['MinimumOSVersion'].split('.')[:2])) <= (15, 2)
+                  binary = app + folder + info['CFBundleExecutable']
+                  assert z.getinfo(binary).file_size > 0
+                  print(info['CFBundleIdentifier'],info['MinimumOSVersion'],info.get('CFBundleShortVersionString'))
+                  if suffix != '.OpenIn':
+                      ent = plistlib.loads(subprocess.check_output(['ldid','-e','Reynard/'+binary]))
+                      assert ent['application-identifier'] == bundle + suffix
+                  if not suffix:
+                      assert ent['com.apple.developer.web-browser']
+                      assert info['CFBundleDisplayName'] == 'Reynard'
+                      assert info['CFBundleShortVersionString'] == '0.26.1'
+                      assert {'http','https','reynard'} <= set(info['CFBundleURLTypes'][0]['CFBundleURLSchemes'])
+              assert z.getinfo(app+'ts_ptrace_jit').file_size > 0
+              xul = app+'Frameworks/XUL'
+              digest = hashlib.sha256(z.read(xul)).hexdigest()
+              print('Packaged Gecko SHA256:',digest)
+              assert digest == 'e81705cc0afd32a9e1ed391d5478283d9c0d323ba94789b7200e3028d96abc7e'
+              subprocess.run(['xcrun','lipo','Reynard/'+xul,'-verify_arch','arm64'],check=True)
+          PY
+          shasum -a 256 Reynard-*.tipa | tee SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Reynard-iPad-main
+          path: |
+            dist/Reynard-0.26.1-ipad.1-TrollStore.tipa
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  publish-ipad:
+    name: Publish the verified fork on GitHub Releases
+    needs: main-app
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Reynard-iPad-main
+      - name: Verify checksums and create prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          sha256sum --check SHA256SUMS.txt
+          cat > notes.md <<'NOTES'
+          Unofficial iPad build of [Reynard 0.26.1](https://github.com/minh-ton/reynard-browser/releases/tag/0.26.1) for TrollStore. This fork keeps the original app identity, extensions, URL schemes and upstream update checks.
+
+          - Keeps the sidebar closed across app switches when you left it closed.
+          - Keeps the horizontal scrollbar at the bottom while zoomed in with the toolbar collapsed.
+
+          The fixes were tested together in a separate app on an 11-inch iPad Pro (3rd generation) running iPadOS 15.2. The main replacement package passed automated checks. It still needs on-device verification.
+
+          Back up browsing data and save important tabs before installing. Install the .tipa over your existing TrollStore copy of Reynard. Do not uninstall it first. Stop if TrollStore reports a conflict with an unmanaged app. Data from Sidebar Test remains separate. A later official update can replace these patches.
+
+          The source at this tag contains both fixes. The Gecko binary matches the [tested build](https://github.com/aeae1/reynard-browser/actions/runs/52467234430). See the included licenses for upstream and third-party code.
+          NOTES
+          gh release create 0.26.1-ipad.1 Reynard-0.26.1-ipad.1-TrollStore.tipa SHA256SUMS.txt --target "$GITHUB_SHA" --title "Reynard 0.26.1 for iPad · Sidebar and scrollbar fixes" --notes-file notes.md --prerelease
